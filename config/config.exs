@@ -7,6 +7,8 @@
 # General application configuration
 import Config
 
+config :phoenix, :filter_parameters, ["password", "credential"]
+
 config :weight_battle,
   generators: [timestamp_type: :utc_datetime]
 

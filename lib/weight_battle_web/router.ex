@@ -18,6 +18,8 @@ defmodule WeightBattleWeb.Router do
     pipe_through :browser
 
     get "/", PageController, :home
+    post "/auth/google", PageController, :sign_in
+    delete "/auth/google", PageController, :sign_out
   end
 
   # Other scopes may use custom stacks.

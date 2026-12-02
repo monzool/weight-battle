@@ -21,7 +21,7 @@ defmodule WeightBattle.MixProject do
   def application do
     [
       mod: {WeightBattle.Application, []},
-      extra_applications: [:logger, :runtime_tools]
+      extra_applications: [:logger, :runtime_tools, :public_key]
     ]
   end
 
