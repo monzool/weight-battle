@@ -10,7 +10,13 @@ defmodule WeightBattleWeb.PageController do
     |> put_resp_header("cross-origin-opener-policy", "same-origin-allow-popups")
     |> put_resp_header("cache-control", "no-store")
     |> put_session(:google_nonce, nonce)
-    |> render(:home, client_id: client_id, signed_in?: signed_in?, nonce: nonce)
+    |> render(:home,
+      client_id: client_id,
+      signed_in?: signed_in?,
+      nonce: nonce,
+      picker_api_key: Application.get_env(:weight_battle, :google_picker_api_key),
+      google_project_number: Application.get_env(:weight_battle, :google_project_number)
+    )
   end
 
   def sign_in(conn, params) do

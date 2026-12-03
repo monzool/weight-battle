@@ -5,6 +5,40 @@
       <%= cond do %>
         <% @signed_in? -> %>
           <p id="google-sign-in-status" role="status">Signed in with Google.</p>
+          <%= if @picker_api_key not in [nil, ""] and @google_project_number not in [nil, ""] do %>
+            <section
+              id="spreadsheet-picker"
+              data-client-id={@client_id}
+              data-api-key={@picker_api_key}
+              data-project-number={@google_project_number}
+              class="mt-6"
+            >
+              <button
+                id="choose-spreadsheet"
+                type="button"
+                disabled
+                class="rounded-lg bg-zinc-900 px-4 py-2 font-medium text-white transition-colors hover:bg-zinc-700 disabled:opacity-50 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200"
+              >
+                Choose spreadsheet
+              </button>
+              <p id="spreadsheet-picker-status" role="status" class="mt-2 text-sm">
+                Loading Google Picker…
+              </p>
+              <div id="spreadsheet-selection" class="mt-4" hidden>
+                <h2 id="spreadsheet-title" class="break-words text-xl font-semibold"></h2>
+                <ul
+                  id="spreadsheet-tabs"
+                  aria-label="Spreadsheet tabs"
+                  class="mt-2 list-disc pl-5"
+                >
+                </ul>
+              </div>
+            </section>
+          <% else %>
+            <p id="spreadsheet-picker-status" class="mt-6 text-sm">
+              Spreadsheet selection is unavailable.
+            </p>
+          <% end %>
           <.link
             id="google-sign-out"
             href={~p"/auth/google"}

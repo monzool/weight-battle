@@ -1,6 +1,8 @@
 import Config
 
 config :weight_battle, :google_client_id, System.get_env("GOOGLE_CLIENT_ID")
+config :weight_battle, :google_picker_api_key, System.get_env("GOOGLE_PICKER_API_KEY")
+config :weight_battle, :google_project_number, System.get_env("GOOGLE_PROJECT_NUMBER")
 
 # config/runtime.exs is executed for all environments, including
 # during releases. It is executed after compilation and before the
