@@ -1,5 +1,5 @@
-<Layouts.app flash={@flash}>
-  <section class="mx-auto max-w-lg px-6 py-24">
+<Layouts.app flash={@flash} wide={@signed_in?}>
+  <section class={["mx-auto py-8 sm:px-6 sm:py-12", !@signed_in? && "max-w-lg"]}>
     <h1 class="text-4xl font-semibold tracking-tight">Weight Battle</h1>
     <div class="mt-8">
       <%= cond do %>
@@ -40,62 +40,115 @@
                 >
                   Set up spreadsheet
                 </button>
-                <section id="weigh-ins" aria-labelledby="weigh-ins-heading" class="mt-8" hidden>
-                  <h3 id="weigh-ins-heading" class="text-lg font-semibold">Weigh-ins</h3>
-                  <p id="weigh-ins-message" role="status" class="mt-2 text-sm empty:hidden"></p>
-                  <table
-                    id="weigh-ins-table"
-                    aria-labelledby="weigh-ins-heading"
-                    class="mt-3 w-full text-sm [&_td]:px-3 [&_td]:py-2 [&_td]:tabular-nums [&_td:last-child]:text-right"
-                    hidden
+                <section id="weigh-ins" aria-label="Weigh-in overview" class="mt-8" hidden>
+                  <div
+                    class="mb-5 inline-flex gap-1 rounded-lg bg-zinc-100 p-1 dark:bg-zinc-800 lg:hidden"
+                    role="group"
+                    aria-label="Weigh-in view"
                   >
-                    <thead class="bg-zinc-100 dark:bg-zinc-800">
-                      <tr>
-                        <th scope="col" class="px-3 py-2 text-left">Date</th>
-                        <th scope="col" class="px-3 py-2 text-right">Weight (kg)</th>
-                      </tr>
-                    </thead>
-                    <tbody
-                      id="weigh-ins-rows"
-                      class="divide-y divide-zinc-200 dark:divide-zinc-700"
-                    >
-                    </tbody>
-                  </table>
-                  <.form
-                    for={to_form(%{})}
-                    id="weigh-in-form"
-                    class="mt-6 space-y-3 rounded-lg border border-zinc-200 p-4 dark:border-zinc-700"
-                  >
-                    <h4 class="font-semibold">Add a weigh-in</h4>
-                    <div class="grid gap-3 sm:grid-cols-2">
-                      <.input
-                        type="date"
-                        id="weigh-in-date"
-                        name="date"
-                        label="Date"
-                        value=""
-                        required
-                      />
-                      <.input
-                        type="text"
-                        inputmode="decimal"
-                        id="weigh-in-weight"
-                        name="weight"
-                        label="Weight (kg)"
-                        placeholder="87,5 or 87.5"
-                        value=""
-                        required
-                      />
-                    </div>
                     <button
-                      id="save-weigh-in"
-                      type="submit"
-                      class="rounded-lg bg-zinc-900 px-4 py-2 font-medium text-white transition-colors hover:bg-zinc-700 disabled:opacity-50 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200"
+                      id="weigh-in-numbers-view"
+                      type="button"
+                      aria-controls="weigh-in-numbers"
+                      aria-pressed="false"
+                      class="rounded-md px-4 py-2 text-sm font-medium hover:bg-white/60 aria-pressed:bg-white aria-pressed:shadow-sm dark:hover:bg-zinc-700 dark:aria-pressed:bg-zinc-700"
                     >
-                      Save weigh-in
+                      Weigh-ins
                     </button>
-                    <p id="weigh-in-save-message" role="status" class="text-sm empty:hidden"></p>
-                  </.form>
+                    <button
+                      id="weigh-in-chart-view"
+                      type="button"
+                      aria-controls="weigh-in-chart"
+                      aria-pressed="false"
+                      class="rounded-md px-4 py-2 text-sm font-medium hover:bg-white/60 aria-pressed:bg-white aria-pressed:shadow-sm dark:hover:bg-zinc-700 dark:aria-pressed:bg-zinc-700"
+                    >
+                      Chart
+                    </button>
+                  </div>
+                  <div class="grid items-start gap-8 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+                    <section
+                      id="weigh-in-numbers"
+                      aria-labelledby="weigh-ins-heading"
+                      class="min-w-0 lg:block"
+                    >
+                      <h3 id="weigh-ins-heading" class="text-lg font-semibold">Weigh-ins</h3>
+                      <p id="weigh-ins-message" role="status" class="mt-2 text-sm empty:hidden">
+                      </p>
+                      <table
+                        id="weigh-ins-table"
+                        aria-labelledby="weigh-ins-heading"
+                        class="mt-3 w-full text-sm [&_td]:px-3 [&_td]:py-2 [&_td]:tabular-nums [&_td:last-child]:text-right"
+                        hidden
+                      >
+                        <thead class="bg-zinc-100 dark:bg-zinc-800">
+                          <tr>
+                            <th scope="col" class="px-3 py-2 text-left">Date</th>
+                            <th scope="col" class="px-3 py-2 text-right">Weight (kg)</th>
+                          </tr>
+                        </thead>
+                        <tbody
+                          id="weigh-ins-rows"
+                          class="divide-y divide-zinc-200 dark:divide-zinc-700"
+                        >
+                        </tbody>
+                      </table>
+                      <.form
+                        for={to_form(%{})}
+                        id="weigh-in-form"
+                        class="mt-6 space-y-3 rounded-lg border border-zinc-200 p-4 dark:border-zinc-700"
+                      >
+                        <h4 class="font-semibold">Add a weigh-in</h4>
+                        <div class="grid gap-3 sm:grid-cols-2">
+                          <.input
+                            type="date"
+                            id="weigh-in-date"
+                            name="date"
+                            label="Date"
+                            value=""
+                            required
+                          />
+                          <.input
+                            type="text"
+                            inputmode="decimal"
+                            id="weigh-in-weight"
+                            name="weight"
+                            label="Weight (kg)"
+                            placeholder="87,5 or 87.5"
+                            value=""
+                            required
+                          />
+                        </div>
+                        <button
+                          id="save-weigh-in"
+                          type="submit"
+                          class="rounded-lg bg-zinc-900 px-4 py-2 font-medium text-white transition-colors hover:bg-zinc-700 disabled:opacity-50 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200"
+                        >
+                          Save weigh-in
+                        </button>
+                        <p id="weigh-in-save-message" role="status" class="text-sm empty:hidden">
+                        </p>
+                      </.form>
+                    </section>
+                    <section
+                      id="weigh-in-chart"
+                      aria-labelledby="weigh-in-chart-heading"
+                      class="min-w-0 rounded-xl border border-zinc-200 p-4 sm:p-5 dark:border-zinc-700 lg:block"
+                    >
+                      <h3 id="weigh-in-chart-heading" class="text-lg font-semibold">
+                        Weight over time
+                      </h3>
+                      <p id="weigh-in-chart-empty" class="mt-3 text-sm">
+                        No weigh-ins to chart yet.
+                      </p>
+                      <canvas
+                        id="weigh-in-chart-canvas"
+                        role="img"
+                        aria-label="Weight in kilograms over time"
+                        class="mt-4 h-64 w-full sm:h-80"
+                        hidden
+                      ></canvas>
+                    </section>
+                  </div>
                 </section>
               </div>
             </section>

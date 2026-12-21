@@ -1,3 +1,5 @@
+import {createWeighInChart} from "./weigh_in_chart"
+
 function loadScript(src) {
   return new Promise((resolve, reject) => {
     const script = document.createElement("script")
@@ -178,6 +180,14 @@ async function initialize(container) {
   const weighInsTable = document.getElementById("weigh-ins-table")
   const weighInsRows = document.getElementById("weigh-ins-rows")
   const weighInsMessage = document.getElementById("weigh-ins-message")
+  const numbersPanel = document.getElementById("weigh-in-numbers")
+  const chartPanel = document.getElementById("weigh-in-chart")
+  const numbersView = document.getElementById("weigh-in-numbers-view")
+  const chartView = document.getElementById("weigh-in-chart-view")
+  const updateChart = createWeighInChart(
+    document.getElementById("weigh-in-chart-canvas"),
+    document.getElementById("weigh-in-chart-empty")
+  )
   const form = document.getElementById("weigh-in-form")
   const save = document.getElementById("save-weigh-in")
   const saveMessage = document.getElementById("weigh-in-save-message")
@@ -185,6 +195,19 @@ async function initialize(container) {
   const {clientId, apiKey, projectNumber} = container.dataset
   const scope = "https://www.googleapis.com/auth/drive.file"
   let selected
+  let activeView
+
+  function selectView(view) {
+    activeView = view
+    const showChart = activeView === "chart"
+    numbersView.setAttribute("aria-pressed", String(!showChart))
+    chartView.setAttribute("aria-pressed", String(showChart))
+    numbersPanel.classList.toggle("hidden", showChart)
+    chartPanel.classList.toggle("hidden", !showChart)
+  }
+
+  numbersView.addEventListener("click", () => selectView("numbers"))
+  chartView.addEventListener("click", () => selectView("chart"))
 
   function showSpreadsheet(spreadsheet) {
     const tabItems = (spreadsheet.sheets ?? []).map(({properties}) => {
@@ -202,6 +225,8 @@ async function initialize(container) {
     if (issue) return
 
     const {entries, invalidCount} = readWeighIns(findTab(spreadsheet, weighInsTitle))
+    selectView(activeView ?? (entries.length ? "chart" : "numbers"))
+    updateChart(entries)
     const rows = entries.map(({date, weight}) => {
       const row = document.createElement("tr")
       row.insertCell().textContent = date
@@ -234,6 +259,7 @@ async function initialize(container) {
     }
 
     const {id, token} = selected
+    selectView("numbers")
     button.disabled = true
     save.disabled = true
     saveMessage.textContent = "Checking spreadsheet…"
@@ -403,7 +429,10 @@ async function initialize(container) {
                 const id = result.docs[0].id
                 const token = response.access_token
                 const spreadsheet = await readSpreadsheet(id, token)
-                if (selected?.id !== id) form.reset()
+                if (selected?.id !== id) {
+                  form.reset()
+                  activeView = undefined
+                }
                 selected = {id, token, sheetId: emptyTab(spreadsheet)?.sheetId}
                 save.disabled = false
                 saveMessage.textContent = ""
