@@ -1,0 +1,70 @@
+<div
+  class="mb-5 inline-flex gap-1 rounded-lg bg-zinc-100 p-1 dark:bg-zinc-800 lg:hidden"
+  role="group"
+  aria-label="Weigh-in view"
+>
+  <button
+    data-numbers-view
+    type="button"
+    aria-pressed="false"
+    class="rounded-md px-4 py-2 text-sm font-medium hover:bg-white/60 aria-pressed:bg-white aria-pressed:shadow-sm dark:hover:bg-zinc-700 dark:aria-pressed:bg-zinc-700"
+  >
+    Weigh-ins
+  </button>
+  <button
+    data-chart-view
+    type="button"
+    aria-pressed="false"
+    class="rounded-md px-4 py-2 text-sm font-medium hover:bg-white/60 aria-pressed:bg-white aria-pressed:shadow-sm dark:hover:bg-zinc-700 dark:aria-pressed:bg-zinc-700"
+  >
+    Chart
+  </button>
+</div>
+<div class="grid items-start gap-8 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+  <section
+    data-numbers-panel
+    aria-label="Weigh-ins"
+    class="min-w-0 lg:block"
+  >
+    <h3 class="text-lg font-semibold">Weigh-ins</h3>
+    <p data-weigh-ins-message role="status" class="mt-2 text-sm empty:hidden"></p>
+    <table
+      data-weigh-ins-table
+      aria-label="Weigh-ins"
+      class="mt-3 w-full text-sm [&_td]:px-3 [&_td]:py-2 [&_td]:tabular-nums [&_td:last-child]:text-right"
+      hidden
+    >
+      <thead class="bg-zinc-100 dark:bg-zinc-800">
+        <tr>
+          <th scope="col" class="px-3 py-2 text-left">Date</th>
+          <th scope="col" class="px-3 py-2 text-right">Weight (kg)</th>
+        </tr>
+      </thead>
+      <tbody
+        data-weigh-ins-rows
+        class="divide-y divide-zinc-200 dark:divide-zinc-700"
+      >
+      </tbody>
+    </table>
+    {render_slot(Map.get(assigns, :inner_block, []))}
+  </section>
+  <section
+    data-chart-panel
+    aria-label="Weight over time"
+    class="min-w-0 rounded-xl border border-zinc-200 p-4 sm:p-5 dark:border-zinc-700 lg:block"
+  >
+    <h3 class="text-lg font-semibold">
+      Weight over time
+    </h3>
+    <p data-chart-empty class="mt-3 text-sm">
+      No weigh-ins to chart yet.
+    </p>
+    <canvas
+      data-chart-canvas
+      role="img"
+      aria-label="Weight in kilograms over time"
+      class="mt-4 h-64 w-full sm:h-80"
+      hidden
+    ></canvas>
+  </section>
+</div>

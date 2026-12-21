@@ -1,4 +1,5 @@
 import {createWeighInPanel} from "./weigh_in_panel"
+import {createWeighInChart} from "./weigh_in_chart"
 
 function loadScript(src) {
   return new Promise((resolve, reject) => {
@@ -32,6 +33,7 @@ const weighInsTitle = "Weigh-ins"
 const weighInsHeaders = ["Date", "Weight (kg)"]
 const membersTitle = "Members"
 const membersHeaders = ["Tournament ID", "Participant name", "Spreadsheet URL"]
+const memberColors = ["#2563eb", "#db2777", "#b45309", "#7c3aed", "#be123c", "#4d7c0f"]
 
 async function readSpreadsheet(id, token, {signal, apiKey, weighInsOnly} = {}) {
   const url = new URL(spreadsheetUrl(id))
@@ -223,16 +225,28 @@ function memberRows(tab, ownId) {
   return members
 }
 
+function showValidation(check, valid) {
+  check.textContent = valid ? "✅" : "❌"
+  check.setAttribute("aria-label", valid ? "Valid" : "Invalid")
+}
+
 async function initialize(container) {
   const button = document.getElementById("choose-spreadsheet")
   const status = document.getElementById("spreadsheet-picker-status")
   const selection = document.getElementById("spreadsheet-selection")
   const title = document.getElementById("spreadsheet-title")
-  const tabs = document.getElementById("spreadsheet-tabs")
+  const weighInsCheck = document.getElementById("weigh-ins-valid")
+  const membersCheck = document.getElementById("members-valid")
   const setup = document.getElementById("setup-spreadsheet")
   const weighIns = document.getElementById("weigh-ins")
   const ownPanel = createWeighInPanel(weighIns)
   const ownPane = document.getElementById("own-weigh-ins")
+  const groupChartSection = document.getElementById("group-weigh-in-chart")
+  const groupChart = createWeighInChart(
+    document.getElementById("group-weigh-in-canvas"),
+    document.getElementById("group-weigh-in-empty"),
+    document.getElementById("group-weigh-in-legend")
+  )
   const participantSwitcher = document.getElementById("participant-switcher")
   const ownParticipant = document.getElementById("show-own-weigh-ins")
   const participantButtons = document.getElementById("member-switcher-buttons")
@@ -251,6 +265,7 @@ async function initialize(container) {
   const scope = "https://www.googleapis.com/auth/drive.file"
   let selected
   let activeParticipant
+  let ownEntries = []
   let members = new Map()
   let memberLoad = new AbortController()
   let requestPicker
@@ -266,6 +281,16 @@ async function initialize(container) {
   }
 
   ownParticipant.addEventListener("click", () => selectParticipant())
+
+  function updateGroupChart() {
+    groupChartSection.hidden = members.size === 0
+    const participants = [{name: "You", color: "#0d9488", entries: ownEntries}]
+    for (const [index, member] of Array.from(members.values()).entries()) {
+      const color = memberColors[index] ?? `hsl(${(index * 137.508) % 360} 70% 43%)`
+      participants.push({name: member.name, color, entries: member.entries ?? []})
+    }
+    groupChart.updateSeries(participants)
+  }
 
   async function loadMember(member, token, signal, {fromPicker = false} = {}) {
     member.status.textContent = "Loading weigh-ins…"
@@ -283,7 +308,10 @@ async function initialize(container) {
       if (issue) return
 
       member.data.hidden = false
-      member.panel.update(readWeighIns(tab))
+      const data = readWeighIns(tab)
+      member.panel.update(data)
+      member.entries = data.entries
+      updateGroupChart()
     } catch (error) {
       if (signal.aborted) return
 
@@ -338,27 +366,28 @@ async function initialize(container) {
 
     participantSwitcher.hidden = members.size === 0
     selectParticipant(!reset && members.has(activeParticipant) ? activeParticipant : undefined)
+    updateGroupChart()
   }
 
   function showSpreadsheet(spreadsheet) {
-    const tabItems = (spreadsheet.sheets ?? []).map(({properties}) => {
-      const item = document.createElement("li")
-      item.textContent = properties.title
-      return item
-    })
     title.textContent = spreadsheet.properties.title
-    tabs.replaceChildren(...tabItems)
     selection.hidden = false
     setup.hidden = !emptyTab(spreadsheet)
 
     const issue = weighInsIssue(spreadsheet)
     const membersTab = findTab(spreadsheet, membersTitle)
-    addMember.hidden = Boolean(issue || !membersTab || headerIssue(membersTab, membersTitle, membersHeaders))
+    const membersValid = Boolean(membersTab && !headerIssue(membersTab, membersTitle, membersHeaders))
+    showValidation(weighInsCheck, !issue)
+    showValidation(membersCheck, membersValid)
+    addMember.hidden = Boolean(issue) || !membersValid
     weighIns.hidden = Boolean(issue)
     ownPane.hidden = Boolean(issue)
     if (issue) return
 
-    ownPanel.update(readWeighIns(findTab(spreadsheet, weighInsTitle)))
+    const data = readWeighIns(findTab(spreadsheet, weighInsTitle))
+    ownEntries = data.entries
+    ownPanel.update(data)
+    updateGroupChart()
   }
 
   function ready(message = "") {
