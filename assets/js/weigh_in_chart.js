@@ -88,9 +88,10 @@ export function createWeighInChart(canvas, emptyMessage) {
     }
   }
 
-  new ResizeObserver(draw).observe(canvas)
+  const observer = new ResizeObserver(draw)
+  observer.observe(canvas)
 
-  return entries => {
+  function update(entries) {
     points = entries.map(({date, weight}) => ({time: Date.parse(date), weight}))
     points.sort((a, b) => a.time - b.time)
     canvas.hidden = points.length === 0
@@ -101,4 +102,6 @@ export function createWeighInChart(canvas, emptyMessage) {
     canvas.setAttribute("aria-label", `Weight over time. ${points.length} weigh-ins. Latest: ${weightLabel.format(latest.weight)} kilograms on ${dateLabel.format(latest.time)}.`)
     draw()
   }
+
+  return {update, destroy: () => observer.disconnect()}
 }

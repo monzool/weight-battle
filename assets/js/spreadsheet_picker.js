@@ -1,4 +1,4 @@
-import {createWeighInChart} from "./weigh_in_chart"
+import {createWeighInPanel} from "./weigh_in_panel"
 
 function loadScript(src) {
   return new Promise((resolve, reject) => {
@@ -33,17 +33,40 @@ const weighInsHeaders = ["Date", "Weight (kg)"]
 const membersTitle = "Members"
 const membersHeaders = ["Tournament ID", "Participant name", "Spreadsheet URL"]
 
-async function readSpreadsheet(id, token) {
+async function readSpreadsheet(id, token, {signal, apiKey, weighInsOnly} = {}) {
   const url = new URL(spreadsheetUrl(id))
   url.searchParams.set(
     "fields",
     "properties(title),sheets(properties(sheetId,title,sheetType),data(rowData(values(userEnteredValue,effectiveValue,effectiveFormat(numberFormat(type))))))"
   )
+  if (weighInsOnly) url.searchParams.set("ranges", `'${weighInsTitle}'!A:B`)
+
   const response = await fetch(url, {
-    headers: {Authorization: `Bearer ${token}`},
+    headers: apiKey ? {"X-Goog-Api-Key": apiKey} : {Authorization: `Bearer ${token}`},
+    signal,
   })
-  if (!response.ok) throw new Error("Sheets request failed")
+  if (!response.ok) {
+    const error = new Error("Sheets request failed")
+    error.status = response.status
+    throw error
+  }
   return response.json()
+}
+
+function needsSpreadsheetAccess(error) {
+  return [401, 403, 404].includes(error.status)
+}
+
+async function readMemberSpreadsheet(id, token, {apiKey, signal}) {
+  if (apiKey) {
+    try {
+      return await readSpreadsheet(id, null, {apiKey, signal, weighInsOnly: true})
+    } catch (error) {
+      if (!needsSpreadsheetAccess(error)) throw error
+    }
+  }
+
+  return readSpreadsheet(id, token, {signal, weighInsOnly: true})
 }
 
 function emptyTab(spreadsheet) {
@@ -190,6 +213,16 @@ function linkedSpreadsheetId(link) {
   }
 }
 
+function memberRows(tab, ownId) {
+  const members = new Map()
+  for (const {values} of tab.data?.[0]?.rowData?.slice(1) ?? []) {
+    const name = values?.[1]?.effectiveValue?.stringValue?.trim()
+    const id = linkedSpreadsheetId(values?.[2]?.effectiveValue?.stringValue)
+    if (name && id && id !== ownId && !members.has(id)) members.set(id, name)
+  }
+  return members
+}
+
 async function initialize(container) {
   const button = document.getElementById("choose-spreadsheet")
   const status = document.getElementById("spreadsheet-picker-status")
@@ -198,17 +231,13 @@ async function initialize(container) {
   const tabs = document.getElementById("spreadsheet-tabs")
   const setup = document.getElementById("setup-spreadsheet")
   const weighIns = document.getElementById("weigh-ins")
-  const weighInsTable = document.getElementById("weigh-ins-table")
-  const weighInsRows = document.getElementById("weigh-ins-rows")
-  const weighInsMessage = document.getElementById("weigh-ins-message")
-  const numbersPanel = document.getElementById("weigh-in-numbers")
-  const chartPanel = document.getElementById("weigh-in-chart")
-  const numbersView = document.getElementById("weigh-in-numbers-view")
-  const chartView = document.getElementById("weigh-in-chart-view")
-  const updateChart = createWeighInChart(
-    document.getElementById("weigh-in-chart-canvas"),
-    document.getElementById("weigh-in-chart-empty")
-  )
+  const ownPanel = createWeighInPanel(weighIns)
+  const ownPane = document.getElementById("own-weigh-ins")
+  const participantSwitcher = document.getElementById("participant-switcher")
+  const ownParticipant = document.getElementById("show-own-weigh-ins")
+  const participantButtons = document.getElementById("member-switcher-buttons")
+  const memberPanes = document.getElementById("member-weigh-ins")
+  const memberTemplate = document.getElementById("member-weigh-in-template")
   const form = document.getElementById("weigh-in-form")
   const save = document.getElementById("save-weigh-in")
   const saveMessage = document.getElementById("weigh-in-save-message")
@@ -218,23 +247,98 @@ async function initialize(container) {
   const memberSave = document.getElementById("save-member")
   const memberCancel = document.getElementById("cancel-add-member")
   const memberMessage = document.getElementById("member-save-message")
-  const formatWeight = new Intl.NumberFormat(undefined, {maximumFractionDigits: 10})
   const {clientId, apiKey, projectNumber} = container.dataset
   const scope = "https://www.googleapis.com/auth/drive.file"
   let selected
-  let activeView
+  let activeParticipant
+  let members = new Map()
+  let memberLoad = new AbortController()
+  let requestPicker
 
-  function selectView(view) {
-    activeView = view
-    const showChart = activeView === "chart"
-    numbersView.setAttribute("aria-pressed", String(!showChart))
-    chartView.setAttribute("aria-pressed", String(showChart))
-    numbersPanel.classList.toggle("hidden", showChart)
-    chartPanel.classList.toggle("hidden", !showChart)
+  function selectParticipant(id) {
+    activeParticipant = id
+    ownPane.classList.toggle("hidden", Boolean(id))
+    ownParticipant.setAttribute("aria-pressed", String(!id))
+    for (const [memberId, member] of members) {
+      member.pane.classList.toggle("hidden", memberId !== id)
+      member.button.setAttribute("aria-pressed", String(memberId === id))
+    }
   }
 
-  numbersView.addEventListener("click", () => selectView("numbers"))
-  chartView.addEventListener("click", () => selectView("chart"))
+  ownParticipant.addEventListener("click", () => selectParticipant())
+
+  async function loadMember(member, token, signal, {fromPicker = false} = {}) {
+    member.status.textContent = "Loading weigh-ins…"
+    member.authorize.hidden = true
+    try {
+      const spreadsheet = await readMemberSpreadsheet(member.id, token, {
+        apiKey: fromPicker ? undefined : apiKey,
+        signal,
+      })
+      if (signal.aborted) return
+
+      const tab = findTab(spreadsheet, weighInsTitle)
+      const issue = tab ? headerIssue(tab, weighInsTitle, weighInsHeaders) : "This spreadsheet has no Weigh-ins tab."
+      member.status.textContent = issue ?? ""
+      if (issue) return
+
+      member.data.hidden = false
+      member.panel.update(readWeighIns(tab))
+    } catch (error) {
+      if (signal.aborted) return
+
+      const accessDenied = needsSpreadsheetAccess(error)
+      member.authorize.hidden = !accessDenied
+      member.status.textContent = accessDenied
+        ? "Choose this member’s shared spreadsheet to give the app access."
+        : error.status === 400
+          ? "Could not read the Weigh-ins tab. Check that the shared spreadsheet has a tab named Weigh-ins."
+          : "Could not load these weigh-ins. Reselect your spreadsheet to try again."
+    }
+  }
+
+  function showMembers(spreadsheet, reset = false) {
+    const tab = findTab(spreadsheet, membersTitle)
+    const roster = tab && !weighInsIssue(spreadsheet) && !headerIssue(tab, membersTitle, membersHeaders)
+      ? memberRows(tab, selected.id)
+      : new Map()
+    if (!reset && roster.size === members.size &&
+        Array.from(roster).every(([id, name]) => members.get(id)?.name === name)) return
+
+    memberLoad.abort()
+    memberLoad = new AbortController()
+    const signal = memberLoad.signal
+    for (const member of members.values()) member.panel.destroy()
+    members = new Map()
+    memberPanes.replaceChildren()
+    participantButtons.replaceChildren()
+
+    for (const [id, name] of roster) {
+      const pane = memberTemplate.content.firstElementChild.cloneNode(true)
+      const memberButton = ownParticipant.cloneNode(true)
+      memberButton.removeAttribute("id")
+      memberButton.textContent = name
+      pane.id = `member-weigh-ins-${id}`
+      memberButton.setAttribute("aria-controls", pane.id)
+      pane.querySelector("[data-participant-name]").textContent = name
+      const member = {
+        id, name, pane, button: memberButton,
+        status: pane.querySelector("[data-participant-status]"),
+        authorize: pane.querySelector("[data-authorize-member]"),
+        data: pane.querySelector("[data-participant-data]"),
+        panel: createWeighInPanel(pane),
+      }
+      members.set(id, member)
+      memberButton.addEventListener("click", () => selectParticipant(id))
+      member.authorize.addEventListener("click", () => requestPicker(member))
+      participantButtons.append(memberButton)
+      memberPanes.append(pane)
+      loadMember(member, selected.token, signal)
+    }
+
+    participantSwitcher.hidden = members.size === 0
+    selectParticipant(!reset && members.has(activeParticipant) ? activeParticipant : undefined)
+  }
 
   function showSpreadsheet(spreadsheet) {
     const tabItems = (spreadsheet.sheets ?? []).map(({properties}) => {
@@ -248,25 +352,13 @@ async function initialize(container) {
     setup.hidden = !emptyTab(spreadsheet)
 
     const issue = weighInsIssue(spreadsheet)
-    const members = findTab(spreadsheet, membersTitle)
-    addMember.hidden = Boolean(issue || !members || headerIssue(members, membersTitle, membersHeaders))
+    const membersTab = findTab(spreadsheet, membersTitle)
+    addMember.hidden = Boolean(issue || !membersTab || headerIssue(membersTab, membersTitle, membersHeaders))
     weighIns.hidden = Boolean(issue)
+    ownPane.hidden = Boolean(issue)
     if (issue) return
 
-    const {entries, invalidCount} = readWeighIns(findTab(spreadsheet, weighInsTitle))
-    selectView(activeView ?? (entries.length ? "chart" : "numbers"))
-    updateChart(entries)
-    const rows = entries.map(({date, weight}) => {
-      const row = document.createElement("tr")
-      row.insertCell().textContent = date
-      row.insertCell().textContent = formatWeight.format(weight)
-      return row
-    })
-    weighInsRows.replaceChildren(...rows)
-    weighInsTable.hidden = entries.length === 0
-    weighInsMessage.textContent = invalidCount
-      ? `${invalidCount} ${invalidCount === 1 ? "row was" : "rows were"} skipped. Check for a valid date and a positive weight in your spreadsheet.`
-      : entries.length ? "" : "No weigh-ins yet."
+    ownPanel.update(readWeighIns(findTab(spreadsheet, weighInsTitle)))
   }
 
   function ready(message = "") {
@@ -288,7 +380,7 @@ async function initialize(container) {
     }
 
     const {id, token} = selected
-    selectView("numbers")
+    ownPanel.selectView("numbers")
     button.disabled = true
     save.disabled = true
     saveMessage.textContent = "Checking spreadsheet…"
@@ -322,6 +414,7 @@ async function initialize(container) {
       try {
         const updatedSpreadsheet = await readSpreadsheet(id, token)
         showSpreadsheet(updatedSpreadsheet)
+        showMembers(updatedSpreadsheet)
         status.textContent = spreadsheetStatus(updatedSpreadsheet)
         saveMessage.textContent = "Weigh-in saved."
         canRetry = true
@@ -411,6 +504,11 @@ async function initialize(container) {
 
       memberDialog.close()
       status.textContent = `${name} added to Members.`
+      try {
+        showMembers(await readSpreadsheet(id, token))
+      } catch {
+        status.textContent = `${name} was added. Reselect your spreadsheet to refresh the member list.`
+      }
     } catch {
       memberMessage.textContent = writing
         ? "Google did not confirm the save. Check the Members tab before trying again."
@@ -467,6 +565,7 @@ async function initialize(container) {
 
   async function openSpreadsheet(id, token, spreadsheet) {
     showSpreadsheet(spreadsheet)
+    showMembers(spreadsheet, true)
     if (weighInsIssue(spreadsheet) || findTab(spreadsheet, membersTitle)) {
       ready(spreadsheetStatus(spreadsheet))
       return
@@ -490,6 +589,7 @@ async function initialize(container) {
 
       const updatedSpreadsheet = await readSpreadsheet(id, token)
       showSpreadsheet(updatedSpreadsheet)
+      showMembers(updatedSpreadsheet)
       ready(spreadsheetStatus(updatedSpreadsheet))
     } catch {
       ready("Members setup could not be confirmed. Choose the spreadsheet again to check its current layout.")
@@ -500,13 +600,26 @@ async function initialize(container) {
     await Promise.all([loadScript("https://accounts.google.com/gsi/client"), loadPicker()])
     const {picker, accounts} = window.google
     const mimeType = "application/vnd.google-apps.spreadsheet"
+    let pickerMember
+
+    function finishPicker(message = "") {
+      if (pickerMember) {
+        pickerMember.status.textContent = message
+        pickerMember.authorize.disabled = false
+        pickerMember = undefined
+        button.disabled = false
+      } else {
+        ready(message)
+      }
+    }
+
     const client = accounts.oauth2.initTokenClient({
       client_id: clientId,
       scope,
-      error_callback: () => ready("Google authorization did not complete. Try again."),
+      error_callback: () => finishPicker("Google authorization did not complete. Try again."),
       callback: (response) => {
         if (!response.access_token || !accounts.oauth2.hasGrantedAllScopes(response, scope)) {
-          ready("Spreadsheet access was not granted. Try again.")
+          finishPicker("Spreadsheet access was not granted. Try again.")
           return
         }
 
@@ -524,19 +637,32 @@ async function initialize(container) {
             .setOAuthToken(response.access_token)
             .setCallback(async (result) => {
               if (result.action === picker.Action.CANCEL) {
-                ready("Spreadsheet selection cancelled.")
+                finishPicker("Spreadsheet selection cancelled.")
                 return
               }
               if (result.action !== picker.Action.PICKED) return
 
+              const id = result.docs[0].id
+              const token = response.access_token
+              if (pickerMember || members.has(id)) {
+                if (pickerMember && pickerMember.id !== id) {
+                  finishPicker(`Choose the spreadsheet shared by ${pickerMember.name}.`)
+                  return
+                }
+
+                const member = pickerMember ?? members.get(id)
+                await loadMember(member, token, memberLoad.signal, {fromPicker: true})
+                selectParticipant(id)
+                finishPicker(pickerMember ? member.status.textContent : `Viewing ${member.name}’s weigh-ins.`)
+                return
+              }
+
               status.textContent = "Reading spreadsheet…"
               try {
-                const id = result.docs[0].id
-                const token = response.access_token
                 const spreadsheet = await readSpreadsheet(id, token)
                 if (selected?.id !== id) {
                   form.reset()
-                  activeView = undefined
+                  ownPanel.resetView()
                 }
                 selected = {id, token, sheetId: emptyTab(spreadsheet)?.sheetId}
                 save.disabled = false
@@ -548,23 +674,32 @@ async function initialize(container) {
             })
             .build()
             .setVisible(true)
-          status.textContent = "Choose a Google spreadsheet."
+          if (pickerMember) {
+            pickerMember.status.textContent = `Choose the spreadsheet shared by ${pickerMember.name}.`
+          } else {
+            status.textContent = "Choose a Google spreadsheet."
+          }
         } catch {
-          ready("Google Picker could not open. Try again.")
+          finishPicker("Google Picker could not open. Try again.")
         }
       },
     })
 
-    button.addEventListener("click", () => {
+    requestPicker = member => {
+      if (button.disabled) return
+
+      pickerMember = member
       button.disabled = true
-      setup.disabled = true
-      status.textContent = "Waiting for Google authorization…"
+      const progress = member?.status ?? status
+      if (member) member.authorize.disabled = true
+      progress.textContent = "Waiting for Google authorization…"
       try {
         client.requestAccessToken({prompt: ""})
       } catch {
-        ready("Google authorization could not start. Try again.")
+        finishPicker("Google authorization could not start. Try again.")
       }
-    })
+    }
+    button.addEventListener("click", () => requestPicker())
     ready()
   } catch {
     status.textContent = "Google Picker could not load. Refresh the page to try again."
