@@ -28,6 +28,8 @@ function spreadsheetUrl(id) {
 
 const weighInsTitle = "Weigh-ins"
 const weighInsHeaders = ["Date", "Weight (kg)"]
+const membersTitle = "Members"
+const membersHeaders = ["Tournament ID", "Spreadsheet URL"]
 
 async function readSpreadsheet(id, token) {
   const url = new URL(spreadsheetUrl(id))
@@ -56,45 +58,63 @@ function emptyTab(spreadsheet) {
   if (!hasContent) return tab.properties
 }
 
-function weighInsStatus(spreadsheet) {
-  const tab = spreadsheet.sheets?.find(({properties}) => properties.title === weighInsTitle)
+function findTab(spreadsheet, title) {
+  return spreadsheet.sheets?.find(({properties}) => properties.title === title)
+}
+
+function headerIssue(tab, title, headers) {
+  if (tab.properties.sheetType !== "GRID") {
+    return `The ${title} tab must be a regular sheet. Choose another spreadsheet.`
+  }
+
+  const cells = tab.data?.[0]?.rowData?.[0]?.values ?? []
+  const headersMatch = headers.every((header, index) =>
+    cells[index]?.effectiveValue?.stringValue === header
+  )
+
+  if (!headersMatch) {
+    const [first, second] = headers
+    return `The ${title} tab needs “${first}” followed by “${second}” as its first two headers. Update the headers or choose another spreadsheet.`
+  }
+}
+
+function weighInsIssue(spreadsheet) {
+  const tab = findTab(spreadsheet, weighInsTitle)
   if (!tab) {
     return emptyTab(spreadsheet)
       ? "No Weigh-ins tab found. Set up this empty spreadsheet or choose another."
       : "No Weigh-ins tab found. Add a tab named Weigh-ins or choose another spreadsheet."
   }
-  if (tab.properties.sheetType !== "GRID") {
-    return "The Weigh-ins tab must be a regular sheet. Choose another spreadsheet."
-  }
-
-  const cells = tab.data?.[0]?.rowData?.[0]?.values ?? []
-  const incorrectHeaders = weighInsHeaders.flatMap((header, index) =>
-    cells[index]?.effectiveValue?.stringValue === header ? [] : [`${["A1", "B1"][index]} to “${header}”`]
-  )
-
-  return incorrectHeaders.length
-    ? `In Weigh-ins, set ${incorrectHeaders.join(" and ")}, or choose another spreadsheet.`
-    : "Weigh-ins layout is valid."
+  return headerIssue(tab, weighInsTitle, weighInsHeaders)
 }
 
-async function setUpSpreadsheet(id, token, sheetId) {
-  const values = weighInsHeaders.map(stringValue => ({userEnteredValue: {stringValue}}))
+function spreadsheetStatus(spreadsheet) {
+  const issue = weighInsIssue(spreadsheet)
+  if (issue) return issue
 
+  const members = findTab(spreadsheet, membersTitle)
+  if (!members) return "Weigh-ins layout is valid. The Members tab is missing."
+
+  return headerIssue(members, membersTitle, membersHeaders) ??
+    "Weigh-ins and Members layouts are valid."
+}
+
+function writeHeaders(sheetId, headers) {
+  const values = headers.map(stringValue => ({userEnteredValue: {stringValue}}))
+  return {
+    updateCells: {
+      start: {sheetId, rowIndex: 0, columnIndex: 0},
+      rows: [{values}],
+      fields: "userEnteredValue",
+    },
+  }
+}
+
+function updateSpreadsheet(id, token, requests) {
   return fetch(`${spreadsheetUrl(id)}:batchUpdate`, {
     method: "POST",
     headers: {Authorization: `Bearer ${token}`, "Content-Type": "application/json"},
-    body: JSON.stringify({
-      requests: [
-        {updateSheetProperties: {properties: {sheetId, title: weighInsTitle}, fields: "title"}},
-        {
-          updateCells: {
-            start: {sheetId, rowIndex: 0, columnIndex: 0},
-            rows: [{values}],
-            fields: "userEnteredValue",
-          },
-        },
-      ],
-    }),
+    body: JSON.stringify({requests}),
   })
 }
 
@@ -131,7 +151,7 @@ async function initialize(container) {
     if (!selected || setup.hidden || button.disabled) return
 
     const {id, token, sheetId} = selected
-    if (!window.confirm(`Set up "${title.textContent}"? This renames its empty tab to Weigh-ins and adds Date and Weight (kg) in A1:B1.`)) return
+    if (!window.confirm(`Set up "${title.textContent}"? This renames its empty tab to Weigh-ins, adds the Date and Weight (kg) headers, and creates a Members tab.`)) return
 
     button.disabled = true
     setup.disabled = true
@@ -148,7 +168,10 @@ async function initialize(container) {
       }
 
       status.textContent = "Setting up spreadsheet…"
-      const response = await setUpSpreadsheet(id, token, sheetId)
+      const response = await updateSpreadsheet(id, token, [
+        {updateSheetProperties: {properties: {sheetId, title: weighInsTitle}, fields: "title"}},
+        writeHeaders(sheetId, weighInsHeaders),
+      ])
       if (response.status === 403) {
         ready("Google denied the update. Check that you have edit access and try again.")
         return
@@ -160,14 +183,43 @@ async function initialize(container) {
       }
       if (!response.ok) throw new Error("Sheets update failed")
 
-      tabs.firstElementChild.textContent = weighInsTitle
-      setup.hidden = true
-      ready("Spreadsheet set up. The Weigh-ins tab is ready.")
+      await openSpreadsheet(id, token, await readSpreadsheet(id, token))
     } catch {
       ready("Setup could not be confirmed. Choose the spreadsheet again to check its current layout.")
       setup.hidden = true
     }
   })
+
+  async function openSpreadsheet(id, token, spreadsheet) {
+    showSpreadsheet(spreadsheet)
+    if (weighInsIssue(spreadsheet) || findTab(spreadsheet, membersTitle)) {
+      ready(spreadsheetStatus(spreadsheet))
+      return
+    }
+
+    try {
+      const usedIds = new Set(spreadsheet.sheets.map(({properties}) => properties.sheetId))
+      let sheetId = 0
+      while (usedIds.has(sheetId)) sheetId += 1
+
+      status.textContent = "Creating Members tab…"
+      const response = await updateSpreadsheet(id, token, [
+        {addSheet: {properties: {sheetId, title: membersTitle}}},
+        writeHeaders(sheetId, membersHeaders),
+      ])
+      if (response.status === 403) {
+        ready("Google denied creation of the Members tab. Check that you have edit access, then reselect the spreadsheet.")
+        return
+      }
+      if (!response.ok) throw new Error("Sheets update failed")
+
+      const updatedSpreadsheet = await readSpreadsheet(id, token)
+      showSpreadsheet(updatedSpreadsheet)
+      ready(spreadsheetStatus(updatedSpreadsheet))
+    } catch {
+      ready("Members setup could not be confirmed. Choose the spreadsheet again to check its current layout.")
+    }
+  }
 
   try {
     await Promise.all([loadScript("https://accounts.google.com/gsi/client"), loadPicker()])
@@ -208,8 +260,7 @@ async function initialize(container) {
                 const token = response.access_token
                 const spreadsheet = await readSpreadsheet(id, token)
                 selected = {id, token, sheetId: emptyTab(spreadsheet)?.sheetId}
-                showSpreadsheet(spreadsheet)
-                ready(weighInsStatus(spreadsheet))
+                await openSpreadsheet(id, token, spreadsheet)
               } catch {
                 ready("The spreadsheet could not be read. Choose it again to retry.")
               }
