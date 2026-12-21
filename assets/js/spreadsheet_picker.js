@@ -35,7 +35,7 @@ async function readSpreadsheet(id, token) {
   const url = new URL(spreadsheetUrl(id))
   url.searchParams.set(
     "fields",
-    "properties(title),sheets(properties(sheetId,title,sheetType),data(rowData(values(userEnteredValue,effectiveValue))))"
+    "properties(title),sheets(properties(sheetId,title,sheetType),data(rowData(values(userEnteredValue,effectiveValue,effectiveFormat(numberFormat(type))))))"
   )
   const response = await fetch(url, {
     headers: {Authorization: `Bearer ${token}`},
@@ -99,6 +99,46 @@ function spreadsheetStatus(spreadsheet) {
     "Weigh-ins and Members layouts are valid."
 }
 
+function weighInDate(cell) {
+  const value = cell?.effectiveValue
+  const format = cell?.effectiveFormat?.numberFormat?.type
+  if (Number.isFinite(value?.numberValue) && ["DATE", "DATE_TIME"].includes(format)) {
+    const date = new Date(Date.UTC(1899, 11, 30) + Math.floor(value.numberValue) * 86_400_000)
+    if (Number.isFinite(date.getTime())) return date.toISOString().split("T")[0]
+  }
+
+  const text = value?.stringValue?.trim()
+  if (!text || !/^\d{4}-\d{2}-\d{2}$/.test(text)) return
+
+  const date = new Date(text)
+  if (Number.isFinite(date.getTime()) && date.toISOString().startsWith(`${text}T`)) return text
+}
+
+function readWeighIns(tab) {
+  const entries = []
+  let invalidCount = 0
+  const rows = tab.data?.[0]?.rowData ?? []
+
+  for (const {values = []} of rows.slice(1)) {
+    const [dateCell, weightCell] = values
+    if (![dateCell, weightCell].some(cell => cell?.userEnteredValue || cell?.effectiveValue)) continue
+
+    const date = weighInDate(dateCell)
+    const value = weightCell?.effectiveValue
+    const text = value?.stringValue?.trim()
+    const weight = value?.numberValue ??
+      (/^\d+(?:[.,]\d+)?$/.test(text ?? "") ? Number(text.replace(",", ".")) : NaN)
+
+    if (date && Number.isFinite(weight) && weight > 0) {
+      entries.push({date, weight})
+    } else {
+      invalidCount += 1
+    }
+  }
+
+  return {entries, invalidCount}
+}
+
 function writeHeaders(sheetId, headers) {
   const values = headers.map(stringValue => ({userEnteredValue: {stringValue}}))
   return {
@@ -125,6 +165,11 @@ async function initialize(container) {
   const title = document.getElementById("spreadsheet-title")
   const tabs = document.getElementById("spreadsheet-tabs")
   const setup = document.getElementById("setup-spreadsheet")
+  const weighIns = document.getElementById("weigh-ins")
+  const weighInsTable = document.getElementById("weigh-ins-table")
+  const weighInsRows = document.getElementById("weigh-ins-rows")
+  const weighInsMessage = document.getElementById("weigh-ins-message")
+  const formatWeight = new Intl.NumberFormat(undefined, {maximumFractionDigits: 10})
   const {clientId, apiKey, projectNumber} = container.dataset
   const scope = "https://www.googleapis.com/auth/drive.file"
   let selected
@@ -139,6 +184,23 @@ async function initialize(container) {
     tabs.replaceChildren(...tabItems)
     selection.hidden = false
     setup.hidden = !emptyTab(spreadsheet)
+
+    const issue = weighInsIssue(spreadsheet)
+    weighIns.hidden = Boolean(issue)
+    if (issue) return
+
+    const {entries, invalidCount} = readWeighIns(findTab(spreadsheet, weighInsTitle))
+    const rows = entries.map(({date, weight}) => {
+      const row = document.createElement("tr")
+      row.insertCell().textContent = date
+      row.insertCell().textContent = formatWeight.format(weight)
+      return row
+    })
+    weighInsRows.replaceChildren(...rows)
+    weighInsTable.hidden = entries.length === 0
+    weighInsMessage.textContent = invalidCount
+      ? `${invalidCount} ${invalidCount === 1 ? "row was" : "rows were"} skipped. Check for a valid date and a positive weight in your spreadsheet.`
+      : entries.length ? "" : "No weigh-ins yet."
   }
 
   function ready(message = "") {

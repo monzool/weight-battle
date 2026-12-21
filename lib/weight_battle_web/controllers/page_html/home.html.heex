@@ -40,6 +40,28 @@
                 >
                   Set up spreadsheet
                 </button>
+                <section id="weigh-ins" aria-labelledby="weigh-ins-heading" class="mt-8" hidden>
+                  <h3 id="weigh-ins-heading" class="text-lg font-semibold">Weigh-ins</h3>
+                  <p id="weigh-ins-message" role="status" class="mt-2 text-sm empty:hidden"></p>
+                  <table
+                    id="weigh-ins-table"
+                    aria-labelledby="weigh-ins-heading"
+                    class="mt-3 w-full text-sm [&_td]:px-3 [&_td]:py-2 [&_td]:tabular-nums [&_td:last-child]:text-right"
+                    hidden
+                  >
+                    <thead class="bg-zinc-100 dark:bg-zinc-800">
+                      <tr>
+                        <th scope="col" class="px-3 py-2 text-left">Date</th>
+                        <th scope="col" class="px-3 py-2 text-right">Weight (kg)</th>
+                      </tr>
+                    </thead>
+                    <tbody
+                      id="weigh-ins-rows"
+                      class="divide-y divide-zinc-200 dark:divide-zinc-700"
+                    >
+                    </tbody>
+                  </table>
+                </section>
               </div>
             </section>
           <% else %>
