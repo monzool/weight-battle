@@ -93,6 +93,28 @@
                     </div>
                   </.form>
                 </dialog>
+                <section
+                  id="member-discovery"
+                  aria-labelledby="member-discovery-heading"
+                  class="mt-5 space-y-3"
+                  hidden
+                >
+                  <h3 id="member-discovery-heading" class="font-semibold">
+                    Discovered participants
+                  </h3>
+                  <p id="member-discovery-status" role="status" class="text-sm empty:hidden"></p>
+                  <ul id="discovered-members" class="space-y-2 text-sm"></ul>
+                  <button
+                    id="add-discovered-members"
+                    type="button"
+                    class="rounded-lg border border-zinc-300 px-4 py-2 text-sm font-medium hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:hover:bg-zinc-800"
+                    hidden
+                    disabled
+                  >
+                    Add discovered member(s)
+                  </button>
+                  <p id="member-discovery-result" role="status" class="text-sm empty:hidden"></p>
+                </section>
                 <div
                   id="participant-switcher"
                   role="group"

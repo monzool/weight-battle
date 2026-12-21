@@ -35,13 +35,13 @@ const membersTitle = "Members"
 const membersHeaders = ["Tournament ID", "Participant name", "Spreadsheet URL"]
 const memberColors = ["#2563eb", "#db2777", "#b45309", "#7c3aed", "#be123c", "#4d7c0f"]
 
-async function readSpreadsheet(id, token, {signal, apiKey, weighInsOnly} = {}) {
+async function readSpreadsheet(id, token, {signal, apiKey, range} = {}) {
   const url = new URL(spreadsheetUrl(id))
   url.searchParams.set(
     "fields",
     "properties(title),sheets(properties(sheetId,title,sheetType),data(rowData(values(userEnteredValue,effectiveValue,effectiveFormat(numberFormat(type))))))"
   )
-  if (weighInsOnly) url.searchParams.set("ranges", `'${weighInsTitle}'!A:B`)
+  if (range) url.searchParams.set("ranges", range)
 
   const response = await fetch(url, {
     headers: apiKey ? {"X-Goog-Api-Key": apiKey} : {Authorization: `Bearer ${token}`},
@@ -59,16 +59,16 @@ function needsSpreadsheetAccess(error) {
   return [401, 403, 404].includes(error.status)
 }
 
-async function readMemberSpreadsheet(id, token, {apiKey, signal}) {
+async function readMemberSpreadsheet(id, token, {apiKey, signal, range = `'${weighInsTitle}'!A:B`}) {
   if (apiKey) {
     try {
-      return await readSpreadsheet(id, null, {apiKey, signal, weighInsOnly: true})
+      return await readSpreadsheet(id, null, {apiKey, signal, range})
     } catch (error) {
       if (!needsSpreadsheetAccess(error)) throw error
     }
   }
 
-  return readSpreadsheet(id, token, {signal, weighInsOnly: true})
+  return readSpreadsheet(id, token, {signal, range})
 }
 
 function emptyTab(spreadsheet) {
@@ -195,10 +195,14 @@ function updateSpreadsheet(id, token, requests) {
 }
 
 function appendRow(id, token, sheetId, values) {
+  return appendRows(id, token, sheetId, [values])
+}
+
+function appendRows(id, token, sheetId, rows) {
   return updateSpreadsheet(id, token, [{
     appendCells: {
       sheetId,
-      rows: [{values: values.map(userEnteredValue => ({userEnteredValue}))}],
+      rows: rows.map(values => ({values: values.map(userEnteredValue => ({userEnteredValue}))})),
       fields: "userEnteredValue",
     },
   }])
@@ -219,10 +223,49 @@ function memberRows(tab, ownId) {
   const members = new Map()
   for (const {values} of tab.data?.[0]?.rowData?.slice(1) ?? []) {
     const name = values?.[1]?.effectiveValue?.stringValue?.trim()
-    const id = linkedSpreadsheetId(values?.[2]?.effectiveValue?.stringValue)
-    if (name && id && id !== ownId && !members.has(id)) members.set(id, name)
+    const link = values?.[2]?.effectiveValue?.stringValue?.trim()
+    const id = linkedSpreadsheetId(link)
+    if (name && id && id !== ownId && !members.has(id)) members.set(id, {name, link})
   }
   return members
+}
+
+function memberLinkIds(tab) {
+  const rows = tab.data?.[0]?.rowData ?? []
+  return new Set(rows.slice(1).map(({values}) =>
+    linkedSpreadsheetId(values?.[2]?.effectiveValue?.stringValue)
+  ))
+}
+
+async function discoverMembers(ownId, roster, readMembers, signal) {
+  const visited = new Set([ownId, ...roster.keys()])
+  const queue = [...roster.keys()]
+  const found = new Map()
+  let unreadable = 0
+
+  for (const id of queue) {
+    if (signal.aborted) break
+
+    try {
+      const sheet = await readMembers(id)
+      const tab = findTab(sheet, membersTitle)
+      if (!tab || headerIssue(tab, membersTitle, membersHeaders)) {
+        unreadable += 1
+        continue
+      }
+
+      for (const [memberId, member] of memberRows(tab, ownId)) {
+        if (visited.has(memberId)) continue
+        visited.add(memberId)
+        queue.push(memberId)
+        found.set(memberId, member)
+      }
+    } catch {
+      if (!signal.aborted) unreadable += 1
+    }
+  }
+
+  return {found, unreadable}
 }
 
 function showValidation(check, valid) {
@@ -261,6 +304,11 @@ async function initialize(container) {
   const memberSave = document.getElementById("save-member")
   const memberCancel = document.getElementById("cancel-add-member")
   const memberMessage = document.getElementById("member-save-message")
+  const discovery = document.getElementById("member-discovery")
+  const discoveryList = document.getElementById("discovered-members")
+  const discoveryStatus = document.getElementById("member-discovery-status")
+  const discoveryResult = document.getElementById("member-discovery-result")
+  const addDiscovered = document.getElementById("add-discovered-members")
   const {clientId, apiKey, projectNumber} = container.dataset
   const scope = "https://www.googleapis.com/auth/drive.file"
   let selected
@@ -269,6 +317,59 @@ async function initialize(container) {
   let members = new Map()
   let memberLoad = new AbortController()
   let requestPicker
+  let discovered = new Map()
+
+  function selectedDiscovered() {
+    return [...discoveryList.querySelectorAll("input:checked")].map(input => input.value)
+  }
+
+  function showDiscovered(found, unchecked = new Set()) {
+    discovered = found
+    const items = [...found].map(([id, {name}]) => {
+      const item = document.createElement("li")
+      const label = document.createElement("label")
+      label.className = "flex items-start gap-2"
+      const input = document.createElement("input")
+      input.type = "checkbox"
+      input.value = id
+      input.checked = !unchecked.has(id)
+      input.className = "mt-0.5 size-4 shrink-0 accent-teal-700"
+      const text = document.createElement("span")
+      text.className = "break-words"
+      text.textContent = name
+      label.append(input, text)
+      item.append(label)
+      return item
+    })
+    discoveryList.replaceChildren(...items)
+    addDiscovered.hidden = found.size === 0
+    addDiscovered.disabled = selectedDiscovered().length === 0
+  }
+
+  discoveryList.addEventListener("change", () => {
+    addDiscovered.disabled = selectedDiscovered().length === 0
+  })
+
+  async function loadDiscovered(roster, alreadyListed, {id, token}, signal, reset) {
+    const unchecked = reset ? new Set() : new Set(
+      [...discoveryList.querySelectorAll("input:not(:checked)")].map(input => input.value)
+    )
+    showDiscovered(new Map())
+    discovery.hidden = roster.size === 0
+    if (!roster.size) return
+
+    discoveryStatus.textContent = "Looking for participants through member links…"
+    const {found, unreadable} = await discoverMembers(id, roster, memberId =>
+      readMemberSpreadsheet(memberId, token, {apiKey, signal, range: `'${membersTitle}'!A:C`}), signal
+    )
+    if (signal.aborted) return
+
+    for (const memberId of alreadyListed) found.delete(memberId)
+    showDiscovered(found, unchecked)
+    const result = found.size ? "" : "No new participants found."
+    const skipped = unreadable ? `Could not read ${unreadable} linked Members ${unreadable === 1 ? "tab" : "tabs"}.` : ""
+    discoveryStatus.textContent = [result, skipped].filter(Boolean).join(" ")
+  }
 
   function selectParticipant(id) {
     activeParticipant = id
@@ -331,7 +432,7 @@ async function initialize(container) {
       ? memberRows(tab, selected.id)
       : new Map()
     if (!reset && roster.size === members.size &&
-        Array.from(roster).every(([id, name]) => members.get(id)?.name === name)) return
+        Array.from(roster).every(([id, {name}]) => members.get(id)?.name === name)) return
 
     memberLoad.abort()
     memberLoad = new AbortController()
@@ -341,7 +442,7 @@ async function initialize(container) {
     memberPanes.replaceChildren()
     participantButtons.replaceChildren()
 
-    for (const [id, name] of roster) {
+    for (const [id, {name}] of roster) {
       const pane = memberTemplate.content.firstElementChild.cloneNode(true)
       const memberButton = ownParticipant.cloneNode(true)
       memberButton.removeAttribute("id")
@@ -367,6 +468,8 @@ async function initialize(container) {
     participantSwitcher.hidden = members.size === 0
     selectParticipant(!reset && members.has(activeParticipant) ? activeParticipant : undefined)
     updateGroupChart()
+    if (reset) discoveryResult.textContent = ""
+    loadDiscovered(roster, tab ? memberLinkIds(tab) : new Set(), selected, signal, reset)
   }
 
   function showSpreadsheet(spreadsheet) {
@@ -507,11 +610,7 @@ async function initialize(container) {
         return
       }
 
-      const rows = members.data?.[0]?.rowData ?? []
-      const alreadyAdded = rows.slice(1).some(({values}) =>
-        linkedSpreadsheetId(values?.[2]?.effectiveValue?.stringValue) === linkedId
-      )
-      if (alreadyAdded) {
+      if (memberLinkIds(members).has(linkedId)) {
         memberMessage.textContent = "This spreadsheet is already in Members."
         return
       }
@@ -546,6 +645,75 @@ async function initialize(container) {
       button.disabled = false
       memberSave.disabled = false
       memberCancel.disabled = false
+    }
+  })
+
+  addDiscovered.addEventListener("click", async () => {
+    if (!selected || button.disabled || addDiscovered.disabled) return
+
+    const chosen = selectedDiscovered()
+    const {id, token} = selected
+    button.disabled = true
+    addDiscovered.disabled = true
+    discoveryList.inert = true
+    discoveryResult.textContent = "Checking Members…"
+    let writing = false
+
+    try {
+      const spreadsheet = await readSpreadsheet(id, token)
+      const membersTab = findTab(spreadsheet, membersTitle)
+      const issue = weighInsIssue(spreadsheet) || (membersTab
+        ? headerIssue(membersTab, membersTitle, membersHeaders)
+        : "The Members tab is missing. Reselect the spreadsheet to set it up.")
+      if (issue) {
+        discoveryResult.textContent = issue
+        return
+      }
+
+      const alreadyListed = memberLinkIds(membersTab)
+      const toAdd = chosen.filter(memberId => discovered.has(memberId) && !alreadyListed.has(memberId))
+      if (!toAdd.length) {
+        discoveryResult.textContent = "The selected participants are already in Members."
+        showMembers(spreadsheet)
+        return
+      }
+
+      const rows = toAdd.map(memberId => {
+        const {name, link} = discovered.get(memberId)
+        return [{stringValue: ""}, {stringValue: name}, {stringValue: link}]
+      })
+      writing = true
+      discoveryResult.textContent = "Adding participants…"
+      const response = await appendRows(id, token, membersTab.properties.sheetId, rows)
+      if (response.status === 401 || response.status === 403) {
+        discoveryResult.textContent = response.status === 401
+          ? "Google access expired. Reselect the spreadsheet to reconnect."
+          : "Google denied the update. Check that you have edit access to this spreadsheet."
+        return
+      }
+      if (!response.ok) throw new Error("Sheets update failed")
+
+      const added = `Added ${toAdd.length} ${toAdd.length === 1 ? "participant" : "participants"} to Members.`
+      discoveryResult.textContent = added
+      for (const input of discoveryList.querySelectorAll("input:checked")) {
+        if (!toAdd.includes(input.value)) continue
+        discovered.delete(input.value)
+        input.closest("li").remove()
+      }
+      addDiscovered.hidden = discovered.size === 0
+      try {
+        showMembers(await readSpreadsheet(id, token))
+      } catch {
+        discoveryResult.textContent = `${added} Reselect your spreadsheet to refresh the member views.`
+      }
+    } catch {
+      discoveryResult.textContent = writing
+        ? "Google did not confirm the save. Check the Members tab before trying again."
+        : "The spreadsheet could not be checked. Try again."
+    } finally {
+      button.disabled = false
+      discoveryList.inert = false
+      addDiscovered.disabled = selectedDiscovered().length === 0
     }
   })
 
