@@ -186,6 +186,7 @@ function readWeighIns(tab) {
     }
   }
 
+  entries.sort((a, b) => Date.parse(a.date) - Date.parse(b.date))
   return {entries, invalidCount}
 }
 

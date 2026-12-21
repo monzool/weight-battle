@@ -7,7 +7,7 @@ export function createWeighInPanel(panel) {
   const chartPanel = panel.querySelector("[data-chart-panel]")
   const numbersView = panel.querySelector("[data-numbers-view]")
   const chartView = panel.querySelector("[data-chart-view]")
-  const table = panel.querySelector("[data-weigh-ins-table]")
+  const viewport = panel.querySelector("[data-weigh-ins-viewport]")
   const rows = panel.querySelector("[data-weigh-ins-rows]")
   const message = panel.querySelector("[data-weigh-ins-message]")
   const chart = createWeighInChart(
@@ -15,6 +15,17 @@ export function createWeighInPanel(panel) {
     panel.querySelector("[data-chart-empty]")
   )
   let activeView
+  let scrollPending = false
+
+  function scrollToLatest() {
+    if (!scrollPending || viewport.clientHeight === 0) return
+
+    viewport.scrollTop = viewport.scrollHeight
+    scrollPending = false
+  }
+
+  const observer = new ResizeObserver(scrollToLatest)
+  observer.observe(viewport)
 
   function selectView(view) {
     activeView = view
@@ -39,11 +50,21 @@ export function createWeighInPanel(panel) {
       return row
     })
     rows.replaceChildren(...items)
-    table.hidden = entries.length === 0
+    viewport.hidden = entries.length === 0
+    scrollPending = entries.length > 0
+    scrollToLatest()
     message.textContent = invalidCount
       ? `${invalidCount} ${invalidCount === 1 ? "row was" : "rows were"} skipped. Check the dates and weights in the spreadsheet.`
       : entries.length ? "" : "No weigh-ins yet."
   }
 
-  return {update, selectView, resetView: () => { activeView = undefined }, destroy: chart.destroy}
+  return {
+    update,
+    selectView,
+    resetView: () => { activeView = undefined },
+    destroy: () => {
+      observer.disconnect()
+      chart.destroy()
+    },
+  }
 }
