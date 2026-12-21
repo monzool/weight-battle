@@ -26,6 +26,9 @@ function spreadsheetUrl(id) {
   return `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(id)}`
 }
 
+const weighInsTitle = "Weigh-ins"
+const weighInsHeaders = ["Date", "Weight (kg)"]
+
 async function readSpreadsheet(id, token) {
   const url = new URL(spreadsheetUrl(id))
   url.searchParams.set(
@@ -53,15 +56,36 @@ function emptyTab(spreadsheet) {
   if (!hasContent) return tab.properties
 }
 
+function weighInsStatus(spreadsheet) {
+  const tab = spreadsheet.sheets?.find(({properties}) => properties.title === weighInsTitle)
+  if (!tab) {
+    return emptyTab(spreadsheet)
+      ? "No Weigh-ins tab found. Set up this empty spreadsheet or choose another."
+      : "No Weigh-ins tab found. Add a tab named Weigh-ins or choose another spreadsheet."
+  }
+  if (tab.properties.sheetType !== "GRID") {
+    return "The Weigh-ins tab must be a regular sheet. Choose another spreadsheet."
+  }
+
+  const cells = tab.data?.[0]?.rowData?.[0]?.values ?? []
+  const incorrectHeaders = weighInsHeaders.flatMap((header, index) =>
+    cells[index]?.effectiveValue?.stringValue === header ? [] : [`${["A1", "B1"][index]} to “${header}”`]
+  )
+
+  return incorrectHeaders.length
+    ? `In Weigh-ins, set ${incorrectHeaders.join(" and ")}, or choose another spreadsheet.`
+    : "Weigh-ins layout is valid."
+}
+
 async function setUpSpreadsheet(id, token, sheetId) {
-  const values = ["Date", "Weight (kg)"].map(stringValue => ({userEnteredValue: {stringValue}}))
+  const values = weighInsHeaders.map(stringValue => ({userEnteredValue: {stringValue}}))
 
   return fetch(`${spreadsheetUrl(id)}:batchUpdate`, {
     method: "POST",
     headers: {Authorization: `Bearer ${token}`, "Content-Type": "application/json"},
     body: JSON.stringify({
       requests: [
-        {updateSheetProperties: {properties: {sheetId, title: "Weigh-ins"}, fields: "title"}},
+        {updateSheetProperties: {properties: {sheetId, title: weighInsTitle}, fields: "title"}},
         {
           updateCells: {
             start: {sheetId, rowIndex: 0, columnIndex: 0},
@@ -136,7 +160,7 @@ async function initialize(container) {
       }
       if (!response.ok) throw new Error("Sheets update failed")
 
-      tabs.firstElementChild.textContent = "Weigh-ins"
+      tabs.firstElementChild.textContent = weighInsTitle
       setup.hidden = true
       ready("Spreadsheet set up. The Weigh-ins tab is ready.")
     } catch {
@@ -185,7 +209,7 @@ async function initialize(container) {
                 const spreadsheet = await readSpreadsheet(id, token)
                 selected = {id, token, sheetId: emptyTab(spreadsheet)?.sheetId}
                 showSpreadsheet(spreadsheet)
-                ready("Spreadsheet opened.")
+                ready(weighInsStatus(spreadsheet))
               } catch {
                 ready("The spreadsheet could not be read. Choose it again to retry.")
               }
