@@ -31,7 +31,7 @@ function spreadsheetUrl(id) {
 const weighInsTitle = "Weigh-ins"
 const weighInsHeaders = ["Date", "Weight (kg)"]
 const membersTitle = "Members"
-const membersHeaders = ["Tournament ID", "Spreadsheet URL"]
+const membersHeaders = ["Tournament ID", "Participant name", "Spreadsheet URL"]
 
 async function readSpreadsheet(id, token) {
   const url = new URL(spreadsheetUrl(id))
@@ -75,8 +75,8 @@ function headerIssue(tab, title, headers) {
   )
 
   if (!headersMatch) {
-    const [first, second] = headers
-    return `The ${title} tab needs “${first}” followed by “${second}” as its first two headers. Update the headers or choose another spreadsheet.`
+    const headerList = headers.map(header => `“${header}”`).join(", ")
+    return `The ${title} tab needs these headers in order: ${headerList}. Update the headers or choose another spreadsheet.`
   }
 }
 
@@ -169,6 +169,27 @@ function updateSpreadsheet(id, token, requests) {
   })
 }
 
+function appendRow(id, token, sheetId, values) {
+  return updateSpreadsheet(id, token, [{
+    appendCells: {
+      sheetId,
+      rows: [{values: values.map(userEnteredValue => ({userEnteredValue}))}],
+      fields: "userEnteredValue",
+    },
+  }])
+}
+
+function linkedSpreadsheetId(link) {
+  try {
+    const url = new URL(link)
+    if (url.origin !== "https://docs.google.com" || url.username || url.password) return
+
+    return url.pathname.match(/^\/spreadsheets\/(?:u\/\d+\/)?d\/(?!e\/)([\w-]+)(?:\/|$)/)?.[1]
+  } catch {
+    return
+  }
+}
+
 async function initialize(container) {
   const button = document.getElementById("choose-spreadsheet")
   const status = document.getElementById("spreadsheet-picker-status")
@@ -191,6 +212,12 @@ async function initialize(container) {
   const form = document.getElementById("weigh-in-form")
   const save = document.getElementById("save-weigh-in")
   const saveMessage = document.getElementById("weigh-in-save-message")
+  const addMember = document.getElementById("add-member")
+  const memberDialog = document.getElementById("add-member-dialog")
+  const memberForm = document.getElementById("add-member-form")
+  const memberSave = document.getElementById("save-member")
+  const memberCancel = document.getElementById("cancel-add-member")
+  const memberMessage = document.getElementById("member-save-message")
   const formatWeight = new Intl.NumberFormat(undefined, {maximumFractionDigits: 10})
   const {clientId, apiKey, projectNumber} = container.dataset
   const scope = "https://www.googleapis.com/auth/drive.file"
@@ -221,6 +248,8 @@ async function initialize(container) {
     setup.hidden = !emptyTab(spreadsheet)
 
     const issue = weighInsIssue(spreadsheet)
+    const members = findTab(spreadsheet, membersTitle)
+    addMember.hidden = Boolean(issue || !members || headerIssue(members, membersTitle, membersHeaders))
     weighIns.hidden = Boolean(issue)
     if (issue) return
 
@@ -277,17 +306,9 @@ async function initialize(container) {
       const {sheetId} = findTab(spreadsheet, weighInsTitle).properties
       saveMessage.textContent = "Saving weigh-in…"
       canRetry = false
-      const response = await updateSpreadsheet(id, token, [
-        {
-          appendCells: {
-            sheetId,
-            rows: [{values: [
-              {userEnteredValue: {stringValue: date}},
-              {userEnteredValue: {numberValue: weight}},
-            ]}],
-            fields: "userEnteredValue",
-          },
-        },
+      const response = await appendRow(id, token, sheetId, [
+        {stringValue: date},
+        {numberValue: weight},
       ])
       if (response.status === 401 || response.status === 403) {
         saveMessage.textContent = response.status === 401
@@ -314,6 +335,90 @@ async function initialize(container) {
     } finally {
       button.disabled = false
       save.disabled = !canRetry
+    }
+  })
+
+  addMember.addEventListener("click", () => {
+    if (!selected || button.disabled) return
+
+    memberForm.reset()
+    memberMessage.textContent = ""
+    memberDialog.showModal()
+  })
+
+  memberCancel.addEventListener("click", () => memberDialog.close())
+  memberDialog.addEventListener("cancel", event => {
+    if (memberSave.disabled) event.preventDefault()
+  })
+
+  memberForm.addEventListener("submit", async event => {
+    event.preventDefault()
+    if (!selected || button.disabled || memberSave.disabled) return
+
+    const fields = new FormData(memberForm)
+    const name = fields.get("participant_name").trim()
+    const link = fields.get("spreadsheet_url").trim()
+    const linkedId = linkedSpreadsheetId(link)
+    if (!name || !linkedId || linkedId === selected.id) {
+      memberMessage.textContent = !name
+        ? "Enter the participant’s name."
+        : linkedId ? "Use the participant’s spreadsheet link. This link is for the current spreadsheet."
+          : "Paste a Google Sheets sharing link."
+      return
+    }
+
+    const {id, token} = selected
+    button.disabled = true
+    memberSave.disabled = true
+    memberCancel.disabled = true
+    memberMessage.textContent = "Checking Members…"
+    let writing = false
+
+    try {
+      const spreadsheet = await readSpreadsheet(id, token)
+      const members = findTab(spreadsheet, membersTitle)
+      const issue = weighInsIssue(spreadsheet) || (members
+        ? headerIssue(members, membersTitle, membersHeaders)
+        : "The Members tab is missing. Reselect the spreadsheet to set it up.")
+      if (issue) {
+        memberMessage.textContent = issue
+        return
+      }
+
+      const rows = members.data?.[0]?.rowData ?? []
+      const alreadyAdded = rows.slice(1).some(({values}) =>
+        linkedSpreadsheetId(values?.[2]?.effectiveValue?.stringValue) === linkedId
+      )
+      if (alreadyAdded) {
+        memberMessage.textContent = "This spreadsheet is already in Members."
+        return
+      }
+
+      writing = true
+      memberMessage.textContent = "Adding member…"
+      const response = await appendRow(id, token, members.properties.sheetId, [
+        {stringValue: ""},
+        {stringValue: name},
+        {stringValue: link},
+      ])
+      if (response.status === 401 || response.status === 403) {
+        memberMessage.textContent = response.status === 401
+          ? "Google access expired. Close this dialog and reselect the spreadsheet."
+          : "Google denied the update. Check that you have edit access to this spreadsheet."
+        return
+      }
+      if (!response.ok) throw new Error("Sheets update failed")
+
+      memberDialog.close()
+      status.textContent = `${name} added to Members.`
+    } catch {
+      memberMessage.textContent = writing
+        ? "Google did not confirm the save. Check the Members tab before trying again."
+        : "The spreadsheet could not be checked. Try again."
+    } finally {
+      button.disabled = false
+      memberSave.disabled = false
+      memberCancel.disabled = false
     }
   })
 
