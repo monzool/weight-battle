@@ -61,6 +61,41 @@
                     >
                     </tbody>
                   </table>
+                  <.form
+                    for={to_form(%{})}
+                    id="weigh-in-form"
+                    class="mt-6 space-y-3 rounded-lg border border-zinc-200 p-4 dark:border-zinc-700"
+                  >
+                    <h4 class="font-semibold">Add a weigh-in</h4>
+                    <div class="grid gap-3 sm:grid-cols-2">
+                      <.input
+                        type="date"
+                        id="weigh-in-date"
+                        name="date"
+                        label="Date"
+                        value=""
+                        required
+                      />
+                      <.input
+                        type="text"
+                        inputmode="decimal"
+                        id="weigh-in-weight"
+                        name="weight"
+                        label="Weight (kg)"
+                        placeholder="87,5 or 87.5"
+                        value=""
+                        required
+                      />
+                    </div>
+                    <button
+                      id="save-weigh-in"
+                      type="submit"
+                      class="rounded-lg bg-zinc-900 px-4 py-2 font-medium text-white transition-colors hover:bg-zinc-700 disabled:opacity-50 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200"
+                    >
+                      Save weigh-in
+                    </button>
+                    <p id="weigh-in-save-message" role="status" class="text-sm empty:hidden"></p>
+                  </.form>
                 </section>
               </div>
             </section>

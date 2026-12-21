@@ -107,11 +107,22 @@ function weighInDate(cell) {
     if (Number.isFinite(date.getTime())) return date.toISOString().split("T")[0]
   }
 
-  const text = value?.stringValue?.trim()
+  return isoDate(value?.stringValue?.trim())
+}
+
+function isoDate(text) {
   if (!text || !/^\d{4}-\d{2}-\d{2}$/.test(text)) return
 
   const date = new Date(text)
   if (Number.isFinite(date.getTime()) && date.toISOString().startsWith(`${text}T`)) return text
+}
+
+function decimalWeight(text) {
+  const trimmed = text?.trim() ?? ""
+  if (!/^\d+(?:[.,]\d+)?$/.test(trimmed)) return
+
+  const weight = Number(trimmed.replace(",", "."))
+  if (Number.isFinite(weight) && weight > 0) return weight
 }
 
 function readWeighIns(tab) {
@@ -125,9 +136,7 @@ function readWeighIns(tab) {
 
     const date = weighInDate(dateCell)
     const value = weightCell?.effectiveValue
-    const text = value?.stringValue?.trim()
-    const weight = value?.numberValue ??
-      (/^\d+(?:[.,]\d+)?$/.test(text ?? "") ? Number(text.replace(",", ".")) : NaN)
+    const weight = value?.numberValue ?? decimalWeight(value?.stringValue)
 
     if (date && Number.isFinite(weight) && weight > 0) {
       entries.push({date, weight})
@@ -169,6 +178,9 @@ async function initialize(container) {
   const weighInsTable = document.getElementById("weigh-ins-table")
   const weighInsRows = document.getElementById("weigh-ins-rows")
   const weighInsMessage = document.getElementById("weigh-ins-message")
+  const form = document.getElementById("weigh-in-form")
+  const save = document.getElementById("save-weigh-in")
+  const saveMessage = document.getElementById("weigh-in-save-message")
   const formatWeight = new Intl.NumberFormat(undefined, {maximumFractionDigits: 10})
   const {clientId, apiKey, projectNumber} = container.dataset
   const scope = "https://www.googleapis.com/auth/drive.file"
@@ -208,6 +220,76 @@ async function initialize(container) {
     button.disabled = false
     setup.disabled = false
   }
+
+  form.addEventListener("submit", async event => {
+    event.preventDefault()
+    if (!selected || weighIns.hidden || button.disabled || save.disabled) return
+
+    const fields = new FormData(form)
+    const date = isoDate(fields.get("date"))
+    const weight = decimalWeight(fields.get("weight"))
+    if (!date || weight === undefined) {
+      saveMessage.textContent = "Enter a valid date and a positive weight, such as 87,5 or 87.5."
+      return
+    }
+
+    const {id, token} = selected
+    button.disabled = true
+    save.disabled = true
+    saveMessage.textContent = "Checking spreadsheet…"
+    let canRetry = true
+
+    try {
+      const spreadsheet = await readSpreadsheet(id, token)
+      const issue = weighInsIssue(spreadsheet)
+      if (issue) {
+        showSpreadsheet(spreadsheet)
+        status.textContent = issue
+        return
+      }
+
+      const {sheetId} = findTab(spreadsheet, weighInsTitle).properties
+      saveMessage.textContent = "Saving weigh-in…"
+      canRetry = false
+      const response = await updateSpreadsheet(id, token, [
+        {
+          appendCells: {
+            sheetId,
+            rows: [{values: [
+              {userEnteredValue: {stringValue: date}},
+              {userEnteredValue: {numberValue: weight}},
+            ]}],
+            fields: "userEnteredValue",
+          },
+        },
+      ])
+      if (response.status === 401 || response.status === 403) {
+        saveMessage.textContent = response.status === 401
+          ? "Google access expired. Reselect the spreadsheet to reconnect."
+          : "Google denied the update. Check that you have edit access and reselect the spreadsheet."
+        return
+      }
+      if (!response.ok) throw new Error("Sheets update failed")
+
+      form.reset()
+      try {
+        const updatedSpreadsheet = await readSpreadsheet(id, token)
+        showSpreadsheet(updatedSpreadsheet)
+        status.textContent = spreadsheetStatus(updatedSpreadsheet)
+        saveMessage.textContent = "Weigh-in saved."
+        canRetry = true
+      } catch {
+        saveMessage.textContent = "Weigh-in saved. Reselect the spreadsheet to refresh the list."
+      }
+    } catch {
+      saveMessage.textContent = canRetry
+        ? "The spreadsheet could not be checked. Try again."
+        : "Google did not confirm the save. Reselect the spreadsheet and check the list before trying again."
+    } finally {
+      button.disabled = false
+      save.disabled = !canRetry
+    }
+  })
 
   setup.addEventListener("click", async () => {
     if (!selected || setup.hidden || button.disabled) return
@@ -321,7 +403,10 @@ async function initialize(container) {
                 const id = result.docs[0].id
                 const token = response.access_token
                 const spreadsheet = await readSpreadsheet(id, token)
+                if (selected?.id !== id) form.reset()
                 selected = {id, token, sheetId: emptyTab(spreadsheet)?.sheetId}
+                save.disabled = false
+                saveMessage.textContent = ""
                 await openSpreadsheet(id, token, spreadsheet)
               } catch {
                 ready("The spreadsheet could not be read. Choose it again to retry.")
