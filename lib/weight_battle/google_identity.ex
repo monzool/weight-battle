@@ -23,7 +23,7 @@ defmodule WeightBattle.GoogleIdentity do
          {:ok, signature} <- Base.url_decode64(signature, padding: false),
          {:ok, key} <- public_key(kid),
          true <- :public_key.verify(header <> "." <> payload, :sha256, signature, key) do
-      :ok
+      {:ok, sub}
     else
       _ -> :error
     end

@@ -34,6 +34,20 @@ const weighInsHeaders = ["Date", "Weight (kg)"]
 const membersTitle = "Members"
 const membersHeaders = ["Tournament ID", "Participant name", "Spreadsheet URL"]
 const memberColors = ["#2563eb", "#db2777", "#b45309", "#7c3aed", "#be123c", "#4d7c0f"]
+const recentLimit = 5
+
+function readRecentSpreadsheets(key) {
+  try {
+    const stored = JSON.parse(window.localStorage.getItem(key))
+    if (!Array.isArray(stored)) return []
+
+    return stored.filter(entry =>
+      typeof entry?.id === "string" && /^[\w-]+$/.test(entry.id) && typeof entry.title === "string"
+    ).slice(0, recentLimit)
+  } catch {
+    return []
+  }
+}
 
 async function readSpreadsheet(id, token, {signal, apiKey, range} = {}) {
   const url = new URL(spreadsheetUrl(id))
@@ -277,6 +291,8 @@ async function initialize(container) {
   const button = document.getElementById("choose-spreadsheet")
   const status = document.getElementById("spreadsheet-picker-status")
   const selection = document.getElementById("spreadsheet-selection")
+  const recentSection = document.getElementById("recent-spreadsheets")
+  const recentList = document.getElementById("recent-spreadsheet-list")
   const title = document.getElementById("spreadsheet-title")
   const weighInsCheck = document.getElementById("weigh-ins-valid")
   const membersCheck = document.getElementById("members-valid")
@@ -309,8 +325,10 @@ async function initialize(container) {
   const discoveryStatus = document.getElementById("member-discovery-status")
   const discoveryResult = document.getElementById("member-discovery-result")
   const addDiscovered = document.getElementById("add-discovered-members")
-  const {clientId, apiKey, projectNumber} = container.dataset
+  const {clientId, apiKey, projectNumber, googleSubject} = container.dataset
   const scope = "https://www.googleapis.com/auth/drive.file"
+  const recentKey = `weight-battle:recent-spreadsheets:${clientId}:${googleSubject}`
+  let recent = readRecentSpreadsheets(recentKey)
   let selected
   let activeParticipant
   let ownEntries = []
@@ -318,6 +336,32 @@ async function initialize(container) {
   let memberLoad = new AbortController()
   let requestPicker
   let discovered = new Map()
+
+  function showRecent() {
+    const items = recent.map(entry => {
+      const item = document.createElement("li")
+      const open = document.createElement("button")
+      open.type = "button"
+      open.className = "max-w-full break-words rounded-lg border border-zinc-300 px-3 py-1.5 text-left text-sm hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
+      open.textContent = entry.title
+      open.addEventListener("click", () => requestPicker(undefined, entry))
+      item.className = "min-w-0 max-w-full"
+      item.append(open)
+      return item
+    })
+    recentList.replaceChildren(...items)
+    recentSection.hidden = items.length === 0
+  }
+
+  function rememberSpreadsheet(id, title) {
+    recent = [{id, title}, ...recent.filter(entry => entry.id !== id)].slice(0, recentLimit)
+    try {
+      window.localStorage.setItem(recentKey, JSON.stringify(recent))
+    } catch {
+      // The list remains usable in this tab when browser storage is unavailable.
+    }
+    showRecent()
+  }
 
   function selectedDiscovered() {
     return [...discoveryList.querySelectorAll("input:checked")].map(input => input.value)
@@ -763,7 +807,9 @@ async function initialize(container) {
   async function openSpreadsheet(id, token, spreadsheet) {
     showSpreadsheet(spreadsheet)
     showMembers(spreadsheet, true)
-    if (weighInsIssue(spreadsheet) || findTab(spreadsheet, membersTitle)) {
+    const issue = weighInsIssue(spreadsheet)
+    if (!issue) rememberSpreadsheet(id, spreadsheet.properties.title)
+    if (issue || findTab(spreadsheet, membersTitle)) {
       ready(spreadsheetStatus(spreadsheet))
       return
     }
@@ -793,13 +839,34 @@ async function initialize(container) {
     }
   }
 
+  async function openSelectedSpreadsheet(id, token, fromRecent = false) {
+    status.textContent = "Reading spreadsheet…"
+    try {
+      const spreadsheet = await readSpreadsheet(id, token)
+      if (selected?.id !== id) {
+        form.reset()
+        ownPanel.resetView()
+      }
+      selected = {id, token, sheetId: emptyTab(spreadsheet)?.sheetId}
+      save.disabled = false
+      saveMessage.textContent = ""
+      await openSpreadsheet(id, token, spreadsheet)
+    } catch {
+      ready(fromRecent
+        ? "Could not reopen this spreadsheet. Use Choose spreadsheet to reconnect or pick another log."
+        : "The spreadsheet could not be read. Choose it again to retry.")
+    }
+  }
+
   try {
     await Promise.all([loadScript("https://accounts.google.com/gsi/client"), loadPicker()])
     const {picker, accounts} = window.google
     const mimeType = "application/vnd.google-apps.spreadsheet"
     let pickerMember
+    let recentTarget
 
     function finishPicker(message = "") {
+      recentTarget = undefined
       if (pickerMember) {
         pickerMember.status.textContent = message
         pickerMember.authorize.disabled = false
@@ -813,10 +880,25 @@ async function initialize(container) {
     const client = accounts.oauth2.initTokenClient({
       client_id: clientId,
       scope,
+      login_hint: googleSubject,
       error_callback: () => finishPicker("Google authorization did not complete. Try again."),
-      callback: (response) => {
+      callback: async response => {
         if (!response.access_token || !accounts.oauth2.hasGrantedAllScopes(response, scope)) {
           finishPicker("Spreadsheet access was not granted. Try again.")
+          return
+        }
+
+        if (recentTarget) {
+          const {id} = recentTarget
+          recentTarget = undefined
+          const member = members.get(id)
+          if (member) {
+            await loadMember(member, response.access_token, memberLoad.signal, {fromPicker: true})
+            selectParticipant(id)
+            ready(`Viewing ${member.name}’s weigh-ins.`)
+          } else {
+            await openSelectedSpreadsheet(id, response.access_token, true)
+          }
           return
         }
 
@@ -854,20 +936,7 @@ async function initialize(container) {
                 return
               }
 
-              status.textContent = "Reading spreadsheet…"
-              try {
-                const spreadsheet = await readSpreadsheet(id, token)
-                if (selected?.id !== id) {
-                  form.reset()
-                  ownPanel.resetView()
-                }
-                selected = {id, token, sheetId: emptyTab(spreadsheet)?.sheetId}
-                save.disabled = false
-                saveMessage.textContent = ""
-                await openSpreadsheet(id, token, spreadsheet)
-              } catch {
-                ready("The spreadsheet could not be read. Choose it again to retry.")
-              }
+              await openSelectedSpreadsheet(id, token)
             })
             .build()
             .setVisible(true)
@@ -882,10 +951,11 @@ async function initialize(container) {
       },
     })
 
-    requestPicker = member => {
+    requestPicker = (member, entry) => {
       if (button.disabled) return
 
       pickerMember = member
+      recentTarget = entry
       button.disabled = true
       const progress = member?.status ?? status
       if (member) member.authorize.disabled = true
@@ -897,6 +967,7 @@ async function initialize(container) {
       }
     }
     button.addEventListener("click", () => requestPicker())
+    showRecent()
     ready()
   } catch {
     status.textContent = "Google Picker could not load. Refresh the page to try again."

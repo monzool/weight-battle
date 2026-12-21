@@ -9,6 +9,7 @@
             <section
               id="spreadsheet-picker"
               data-client-id={@client_id}
+              data-google-subject={@google_subject}
               data-api-key={@picker_api_key}
               data-project-number={@google_project_number}
               class="mt-6"
@@ -24,6 +25,17 @@
               <p id="spreadsheet-picker-status" role="status" class="mt-2 text-sm">
                 Loading Google Picker…
               </p>
+              <section
+                id="recent-spreadsheets"
+                aria-labelledby="recent-spreadsheets-heading"
+                class="mt-4"
+                hidden
+              >
+                <h2 id="recent-spreadsheets-heading" class="text-sm font-semibold">
+                  Recent spreadsheets
+                </h2>
+                <ul id="recent-spreadsheet-list" class="mt-2 flex flex-wrap gap-2"></ul>
+              </section>
               <div id="spreadsheet-selection" class="mt-4" hidden>
                 <h2 id="spreadsheet-title" class="break-words text-xl font-semibold"></h2>
                 <div class="mt-3 space-y-1 text-sm">
